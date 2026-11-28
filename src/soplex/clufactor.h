@@ -294,6 +294,13 @@ private:
    void inline updateSolutionVectorLright(R change, int j, R& vec, int* idx, int& nnz);
    ///
    int vSolveLrightBits(R* vec, int* ridx, int& rn, R eps);
+   ///
+   int vSolveLright2Bits(R* vec, int* ridx, int& rn, R eps,
+                         R* vec2, int* ridx2, int& rn2, R eps2);
+   ///
+   int vSolveLright3Bits(R* vec, int* ridx, int& rn, R eps,
+                         R* vec2, int* ridx2, int& rn2, R eps2,
+                         R* vec3, int* ridx3, int& rn3, R eps3);
 
    void vSolveLright(R* vec, int* ridx, int& rn, R eps);
    ///
@@ -309,6 +316,8 @@ private:
    int vSolveUrightImpl(R* vec, int* vidx, R* rhs, int* ridx, int rn, R eps);
    ///
    void vSolveUrightNoNZ(R* vec, R* rhs, int* ridx, int rn, R eps);
+   template <bool UseBitQueue>
+   void vSolveUrightNoNZImpl(R* vec, R* rhs, int* ridx, int rn, R eps);
    ///
    int vSolveUright2(R* vec, int* vidx, R* rhs, int* ridx, int rn, R eps,
                      R* vec2, R* rhs2, int* ridx2, int rn2, R eps2);
