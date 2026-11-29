@@ -937,6 +937,7 @@ void CLUFactor<R>::forestUpdate(int p_col, R* p_work, int num, int* nonz)
 
    R l_maxabs = maxabs;
    int dim = thedim;
+   const R epsUpdate = R(_tolerances->epsilonUpdate());
 
    /*  Remove column p_col from U
     */
@@ -992,7 +993,7 @@ void CLUFactor<R>::forestUpdate(int p_col, R* p_work, int num, int* nonz)
          x = p_work[i];
          p_work[i] = 0;
 
-         if(isNotZero(x, R(_tolerances->epsilonUpdate())))
+         if(isNotZero(x, epsUpdate))
          {
             if(spxAbs(x) > l_maxabs)
                l_maxabs = spxAbs(x);
@@ -1046,7 +1047,7 @@ void CLUFactor<R>::forestUpdate(int p_col, R* p_work, int num, int* nonz)
          x = p_work[i];
          p_work[i] = 0;
 
-         if(isNotZero(x, R(_tolerances->epsilonUpdate())))
+         if(isNotZero(x, epsUpdate))
          {
             if(spxAbs(x) > l_maxabs)
                l_maxabs = spxAbs(x);
@@ -5339,6 +5340,255 @@ int CLUFactor<R>::vSolveLrightBits(R* vec, int* ridx, int& rn, R eps)
    return end;
 }
 
+template <class R>
+int CLUFactor<R>::vSolveLright2Bits(
+   R* vec, int* ridx, int& rn, R eps,
+   R* vec2, int* ridx2, int& rn2, R eps2)
+{
+   const int end = l.firstUpdate;
+   if(temp.lrightLookupDim != thedim)
+   {
+      if(temp.lrightLookupDim != -thedim)
+         return 0;
+      std::fill_n(temp.s_mark, thedim, -1);
+      for(int i = 0; i < end; ++i)
+         temp.s_mark[l.row[i]] = i;
+      temp.lrightLookupDim = thedim;
+   }
+   const int* SOPLEX_RESTRICT lrightColumnLookup = temp.s_mark;
+   CLUFactorLrightQueue queue;
+   int pending = 0;
+   auto enqueue = [&](int row)
+   {
+      const int column = lrightColumnLookup[row];
+      if(column >= 0)
+         queue.push(column, pending);
+   };
+   for(int z = 0; z < rn; ++z)
+      enqueue(ridx[z]);
+   for(int z = 0; z < rn2; ++z)
+      enqueue(ridx2[z]);
+   const int* SOPLEX_RESTRICT lrow = l.row;
+   const int* SOPLEX_RESTRICT lbeg = l.start;
+   const int* SOPLEX_RESTRICT lidx = l.idx;
+   const R* SOPLEX_RESTRICT lval = l.val.data();
+   int processed = 0;
+   while(pending > 0)
+   {
+      const int i = queue.pop(pending);
+      const int r = lrow[i];
+      const R x2 = vec2[r];
+      const R x = vec[r];
+      if(isNotZero(x, eps))
+      {
+         const int k = lbeg[i];
+         const int* idx = &lidx[k];
+         const R* val = &lval[k];
+         if(isNotZero(x2, eps2))
+         {
+            for(int j = lbeg[i + 1]; j > k; --j)
+            {
+               assert(*idx >= 0 && *idx < thedim);
+               const int n = *idx++;
+               updateSolutionVectorLright(x * (*val), n, vec[n], ridx, rn);
+               updateSolutionVectorLright(x2 * (*val), n, vec2[n], ridx2, rn2);
+               assert(lrightColumnLookup[n] < 0 || lrightColumnLookup[n] > i);
+               enqueue(n);
+               ++val;
+            }
+         }
+         else
+         {
+            for(int j = lbeg[i + 1]; j > k; --j)
+            {
+               assert(*idx >= 0 && *idx < thedim);
+               const int n = *idx++;
+               updateSolutionVectorLright(x * (*val), n, vec[n], ridx, rn);
+               assert(lrightColumnLookup[n] < 0 || lrightColumnLookup[n] > i);
+               enqueue(n);
+               ++val;
+            }
+         }
+      }
+      else if(isNotZero(x2, eps2))
+      {
+         const int k = lbeg[i];
+         const int* idx = &lidx[k];
+         const R* val = &lval[k];
+         for(int j = lbeg[i + 1]; j > k; --j)
+         {
+            assert(*idx >= 0 && *idx < thedim);
+            const int n = *idx++;
+            updateSolutionVectorLright(x2 * (*val), n, vec2[n], ridx2, rn2);
+            assert(lrightColumnLookup[n] < 0 || lrightColumnLookup[n] > i);
+            enqueue(n);
+            ++val;
+         }
+      }
+      if(++processed > std::max(32, (i + 1) / 4)
+            || pending > std::max(64, (end - i - 1) / 8))
+         return i + 1;
+   }
+   return end;
+}
+
+template <class R>
+int CLUFactor<R>::vSolveLright3Bits(
+   R* vec, int* ridx, int& rn, R eps,
+   R* vec2, int* ridx2, int& rn2, R eps2,
+   R* vec3, int* ridx3, int& rn3, R eps3)
+{
+   const int end = l.firstUpdate;
+   if(temp.lrightLookupDim != thedim)
+   {
+      if(temp.lrightLookupDim != -thedim)
+         return 0;
+      std::fill_n(temp.s_mark, thedim, -1);
+      for(int i = 0; i < end; ++i)
+         temp.s_mark[l.row[i]] = i;
+      temp.lrightLookupDim = thedim;
+   }
+   const int* SOPLEX_RESTRICT lrightColumnLookup = temp.s_mark;
+   CLUFactorLrightQueue queue;
+   int pending = 0;
+   auto enqueue = [&](int row)
+   {
+      const int column = lrightColumnLookup[row];
+      if(column >= 0)
+         queue.push(column, pending);
+   };
+   for(int z = 0; z < rn; ++z)
+      enqueue(ridx[z]);
+   for(int z = 0; z < rn2; ++z)
+      enqueue(ridx2[z]);
+   for(int z = 0; z < rn3; ++z)
+      enqueue(ridx3[z]);
+   const int* SOPLEX_RESTRICT lrow = l.row;
+   const int* SOPLEX_RESTRICT lbeg = l.start;
+   const int* SOPLEX_RESTRICT lidx = l.idx;
+   const R* SOPLEX_RESTRICT lval = l.val.data();
+   int processed = 0;
+   while(pending > 0)
+   {
+      const int i = queue.pop(pending);
+      const int r = lrow[i];
+      const R x = vec[r];
+      const R x2 = vec2[r];
+      const R x3 = vec3[r];
+      if(isNotZero(x, eps))
+      {
+         const int k = lbeg[i];
+         const int* idx = &lidx[k];
+         const R* val = &lval[k];
+         if(isNotZero(x2, eps2))
+         {
+            if(isNotZero(x3, eps3))
+            {
+               for(int j = lbeg[i + 1]; j > k; --j)
+               {
+                  assert(*idx >= 0 && *idx < thedim);
+                  const int n = *idx++;
+                  updateSolutionVectorLright(x * (*val), n, vec[n], ridx, rn);
+                  updateSolutionVectorLright(x2 * (*val), n, vec2[n], ridx2, rn2);
+                  updateSolutionVectorLright(x3 * (*val), n, vec3[n], ridx3, rn3);
+                  assert(lrightColumnLookup[n] < 0 || lrightColumnLookup[n] > i);
+                  enqueue(n);
+                  ++val;
+               }
+            }
+            else
+            {
+               for(int j = lbeg[i + 1]; j > k; --j)
+               {
+                  assert(*idx >= 0 && *idx < thedim);
+                  const int n = *idx++;
+                  updateSolutionVectorLright(x * (*val), n, vec[n], ridx, rn);
+                  updateSolutionVectorLright(x2 * (*val), n, vec2[n], ridx2, rn2);
+                  assert(lrightColumnLookup[n] < 0 || lrightColumnLookup[n] > i);
+                  enqueue(n);
+                  ++val;
+               }
+            }
+         }
+         else if(isNotZero(x3, eps3))
+         {
+            for(int j = lbeg[i + 1]; j > k; --j)
+            {
+               assert(*idx >= 0 && *idx < thedim);
+               const int n = *idx++;
+               updateSolutionVectorLright(x * (*val), n, vec[n], ridx, rn);
+               updateSolutionVectorLright(x3 * (*val), n, vec3[n], ridx3, rn3);
+               assert(lrightColumnLookup[n] < 0 || lrightColumnLookup[n] > i);
+               enqueue(n);
+               ++val;
+            }
+         }
+         else
+         {
+            for(int j = lbeg[i + 1]; j > k; --j)
+            {
+               assert(*idx >= 0 && *idx < thedim);
+               const int n = *idx++;
+               updateSolutionVectorLright(x * (*val), n, vec[n], ridx, rn);
+               assert(lrightColumnLookup[n] < 0 || lrightColumnLookup[n] > i);
+               enqueue(n);
+               ++val;
+            }
+         }
+      }
+      else if(isNotZero(x2, eps2))
+      {
+         const int k = lbeg[i];
+         const int* idx = &lidx[k];
+         const R* val = &lval[k];
+         if(isNotZero(x3, eps3))
+         {
+            for(int j = lbeg[i + 1]; j > k; --j)
+            {
+               assert(*idx >= 0 && *idx < thedim);
+               const int n = *idx++;
+               updateSolutionVectorLright(x2 * (*val), n, vec2[n], ridx2, rn2);
+               updateSolutionVectorLright(x3 * (*val), n, vec3[n], ridx3, rn3);
+               assert(lrightColumnLookup[n] < 0 || lrightColumnLookup[n] > i);
+               enqueue(n);
+               ++val;
+            }
+         }
+         else
+         {
+            for(int j = lbeg[i + 1]; j > k; --j)
+            {
+               assert(*idx >= 0 && *idx < thedim);
+               const int n = *idx++;
+               updateSolutionVectorLright(x2 * (*val), n, vec2[n], ridx2, rn2);
+               assert(lrightColumnLookup[n] < 0 || lrightColumnLookup[n] > i);
+               enqueue(n);
+               ++val;
+            }
+         }
+      }
+      else if(isNotZero(x3, eps3))
+      {
+         const int k = lbeg[i];
+         const int* idx = &lidx[k];
+         const R* val = &lval[k];
+         for(int j = lbeg[i + 1]; j > k; --j)
+         {
+            assert(*idx >= 0 && *idx < thedim);
+            const int n = *idx++;
+            updateSolutionVectorLright(x3 * (*val), n, vec3[n], ridx3, rn3);
+            assert(lrightColumnLookup[n] < 0 || lrightColumnLookup[n] > i);
+            enqueue(n);
+            ++val;
+         }
+      }
+      if(++processed > std::max(32, (i + 1) / 4)
+            || pending > std::max(64, (end - i - 1) / 8))
+         return i + 1;
+   }
+   return end;
+}
+
 // solve Lz = b, inplace, using and preserving sparisity structure in the rhs and solution VectorBase<R>
 // arrays #vec and #ridx must be large enough to hold #thedim entries!
 template <class R>
@@ -5359,7 +5609,7 @@ void CLUFactor<R>::vSolveLright(R* vec, int* ridx, int& rn, R eps)
    end = l.firstUpdate;
 
    int begin = 0;
-   if(thedim >= 8192 && end > 128 && end <= 65536 && rn < end / 8)
+   if(thedim >= 2048 && end > 128 && end <= 65536 && rn < end / 8)
       begin = vSolveLrightBits(vec, ridx, rn, eps);
    // loop through columns of L
    for(i = begin; i < end; ++i)
@@ -5432,8 +5682,12 @@ void CLUFactor<R>::vSolveLright2(
 
    end = l.firstUpdate;
 
+   int begin = 0;
+   if(thedim >= 2048 && end > 128 && end <= 65536 && rn + rn2 < end / 8)
+      begin = vSolveLright2Bits(vec, ridx, rn, eps, vec2, ridx2, rn2, eps2);
+
    // loop through columns of L
-   for(i = 0; i < end; ++i)
+   for(i = begin; i < end; ++i)
    {
       j = lrow[i];
       x2 = vec2[j];
@@ -5542,7 +5796,11 @@ void CLUFactor<R>::vSolveLright3(
 
    end = l.firstUpdate;
 
-   for(i = 0; i < end; ++i)
+   int begin = 0;
+   if(thedim >= 2048 && end > 128 && end <= 65536 && rn + rn2 + rn3 < end / 8)
+      begin = vSolveLright3Bits(vec, ridx, rn, eps, vec2, ridx2, rn2, eps2, vec3, ridx3, rn3, eps3);
+
+   for(i = begin; i < end; ++i)
    {
       j = lrow[i];
       x = vec[j];
@@ -5924,24 +6182,28 @@ template <class R>
 void CLUFactor<R>::vSolveUrightNoNZ(R* vec,
                                     R* rhs, int* ridx, int rn, R eps)
 {
+   if(thedim > 1280 && thedim <= 65536
+         && std::int64_t(nzCnt) * 512 < std::int64_t(thedim) * thedim)
+   {
+      vSolveUrightNoNZImpl<false>(vec, rhs, ridx, rn, eps);
+      return;
+   }
+
    int i, j, k, r, c;
-   int* rorig, *corig;
-   int* rperm;
-   int* cidx, *clen, *cbeg;
-   R* cval;
+   const int* SOPLEX_RESTRICT rorig = row.orig;
+   const int* SOPLEX_RESTRICT corig = col.orig;
+   const int* SOPLEX_RESTRICT rperm = row.perm;
+   const int* SOPLEX_RESTRICT cidx = u.col.idx;
+   const R* SOPLEX_RESTRICT cval = u.col.val.data();
+   const int* SOPLEX_RESTRICT clen = u.col.len;
+   const int* SOPLEX_RESTRICT cbeg = u.col.start;
+   const R* SOPLEX_RESTRICT diag_ptr = diag.data();
+   R* SOPLEX_RESTRICT vec_ptr = vec;
+   R* SOPLEX_RESTRICT rhs_ptr = rhs;
    R x, y;
 
-   int* idx;
-   R* val;
-
-   rorig = row.orig;
-   corig = col.orig;
-   rperm = row.perm;
-
-   cidx = u.col.idx;
-   cval = u.col.val.data();
-   clen = u.col.len;
-   cbeg = u.col.start;
+   const int* SOPLEX_RESTRICT idx;
+   const R* SOPLEX_RESTRICT val;
 
    while(rn > 0)
    {
@@ -5953,21 +6215,22 @@ void CLUFactor<R>::vSolveUrightNoNZ(R* vec,
             assert(i >= 0 && i < thedim);
             r = rorig[i];
             assert(r >= 0 && r < thedim);
-            x = diag[r] * rhs[r];
-            rhs[r] = 0;
+            x = diag_ptr[r] * rhs_ptr[r];
+            rhs_ptr[r] = 0;
 
             if(isNotZero(x, eps))
             {
                c = corig[i];
-               vec[c] = x;
-               val = &cval[cbeg[c]];
-               idx = &cidx[cbeg[c]];
+               vec_ptr[c] = x;
+               const int beg = cbeg[c];
+               val = &cval[beg];
+               idx = &cidx[beg];
                j = clen[c];
 
                while(j-- > 0)
                {
                   assert(*idx >= 0 && *idx < thedim);
-                  rhs[*idx++] -= x * (*val++);
+                  rhs_ptr[*idx++] -= x * (*val++);
                }
             }
          }
@@ -5985,7 +6248,118 @@ void CLUFactor<R>::vSolveUrightNoNZ(R* vec,
 
       assert(r >= 0 && r < thedim);
 
-      x = diag[r] * rhs[r];
+      x = diag_ptr[r] * rhs_ptr[r];
+
+      rhs_ptr[r] = 0;
+
+      if(isNotZero(x, eps))
+      {
+         c = corig[i];
+         vec_ptr[c] = x;
+         const int beg = cbeg[c];
+         val = &cval[beg];
+         idx = &cidx[beg];
+         j = clen[c];
+
+         while(j-- > 0)
+         {
+            k = *idx++;
+            assert(k >= 0 && k < thedim);
+            y = rhs_ptr[k];
+
+            if(isPlusZero(y))
+            {
+               y = -x * (*val++);
+
+               if(isNotZero(y, eps))
+               {
+                  rhs_ptr[k] = y;
+                  enQueueMax(ridx, &rn, rperm[k]);
+               }
+            }
+            else
+            {
+               y -= x * (*val++);
+               rhs_ptr[k] = (y != 0) ? y : -R(0);
+            }
+         }
+      }
+   }
+}
+
+template <class R>
+template <bool UseBitQueue>
+void CLUFactor<R>::vSolveUrightNoNZImpl(R* SOPLEX_RESTRICT vec,
+                                        R* SOPLEX_RESTRICT rhs, int* ridx, int rn, R eps)
+{
+   int i, j, k, r, c;
+   const int* SOPLEX_RESTRICT rorig = row.orig;
+   const int* SOPLEX_RESTRICT corig = col.orig;
+   const int* SOPLEX_RESTRICT rperm = row.perm;
+   const int* SOPLEX_RESTRICT cidx = u.col.idx;
+   const R* SOPLEX_RESTRICT cval = u.col.val.data();
+   const int* SOPLEX_RESTRICT clen = u.col.len;
+   const int* SOPLEX_RESTRICT cbeg = u.col.start;
+   const R* SOPLEX_RESTRICT diag_ptr = diag.data();
+   R x, y;
+
+   const int* SOPLEX_RESTRICT idx;
+   const R* SOPLEX_RESTRICT val;
+
+   typename std::conditional<UseBitQueue, CLUFactorBitMaxQueue, CLUFactorHeapMaxQueue>::type queue(ridx, rn);
+
+   while(rn > 0)
+   {
+      const int maxidx = queue.maximum();
+      if(rn > maxidx * verySparseFactor4right)
+      {
+         /* continue with dense case */
+         for(i = maxidx; i >= 0; --i)
+         {
+            assert(i >= 0 && i < thedim);
+            r = rorig[i];
+            assert(r >= 0 && r < thedim);
+            x = diag_ptr[r] * rhs[r];
+            rhs[r] = 0;
+
+            if(isNotZero(x, eps))
+            {
+               c = corig[i];
+               vec[c] = x;
+               const int beg = cbeg[c];
+               val = &cval[beg];
+               idx = &cidx[beg];
+               j = clen[c];
+
+               while(j-- > 0)
+               {
+                  assert(*idx >= 0 && *idx < thedim);
+                  rhs[*idx++] -= x * (*val++);
+               }
+            }
+         }
+
+         break;
+      }
+
+      if(!UseBitQueue && rn >= 128 && thedim <= 65536
+            && rn < maxidx * 0.1)
+      {
+         vSolveUrightNoNZImpl<true>(vec, rhs, ridx, rn, eps);
+         return;
+      }
+
+      /*      Find nonzero with highest permuted row index and setup i and r
+       */
+      i = queue.pop(&rn);
+
+      assert(i >= 0 && i < thedim);
+
+      r = rorig[i];
+
+      assert(r >= 0 && r < thedim);
+
+      x = diag_ptr[r] * rhs[r];
 
       rhs[r] = 0;
 
@@ -5993,8 +6367,9 @@ void CLUFactor<R>::vSolveUrightNoNZ(R* vec,
       {
          c = corig[i];
          vec[c] = x;
-         val = &cval[cbeg[c]];
-         idx = &cidx[cbeg[c]];
+         const int beg = cbeg[c];
+         val = &cval[beg];
+         idx = &cidx[beg];
          j = clen[c];
 
          while(j-- > 0)
@@ -6010,7 +6385,7 @@ void CLUFactor<R>::vSolveUrightNoNZ(R* vec,
                if(isNotZero(y, eps))
                {
                   rhs[k] = y;
-                  enQueueMax(ridx, &rn, rperm[k]);
+                  queue.push(rperm[k], &rn);
                }
             }
             else
