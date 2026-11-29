@@ -312,11 +312,11 @@ private:
                       R* vec3, int* ridx3, int& rn3, R eps3);
    ///
    int vSolveUright(R* vec, int* vidx, R* rhs, int* ridx, int rn, R eps);
-   template <bool UseBitQueue>
+   template <int QueueKind>
    int vSolveUrightImpl(R* vec, int* vidx, R* rhs, int* ridx, int rn, R eps);
    ///
    void vSolveUrightNoNZ(R* vec, R* rhs, int* ridx, int rn, R eps);
-   template <bool UseBitQueue>
+   template <int QueueKind>
    void vSolveUrightNoNZImpl(R* vec, R* rhs, int* ridx, int rn, R eps);
    ///
    int vSolveUright2(R* vec, int* vidx, R* rhs, int* ridx, int rn, R eps,
