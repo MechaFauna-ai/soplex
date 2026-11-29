@@ -208,6 +208,78 @@ public:
    int maximum() const { return *heap; }
 };
 
+// Compact 2-level bit queue for dimensions up to 4096 (64 words = 512 bytes).
+// Only top and maxword are initialized; a zero bit in top means the corresponding
+// word is uninitialized and overwritten on first insertion.
+class CLUFactorSmallBitMaxQueue
+{
+   std::uint64_t words[64];
+   std::uint64_t top;
+   int maxword;
+
+   static int highestBit(std::uint64_t value)
+   {
+      assert(value != 0);
+#if defined(__GNUC__) || defined(__clang__)
+      return 63 - __builtin_clzll(value);
+#else
+      int bit = 0;
+      while(value >>= 1)
+         ++bit;
+      return bit;
+#endif
+   }
+
+public:
+   CLUFactorSmallBitMaxQueue(int* indices, int count) : top(0), maxword(0)
+   {
+      int size = 0;
+      for(int i = 0; i < count; ++i)
+         push(indices[i], &size);
+   }
+
+   void push(int elem, int* count)
+   {
+      assert(elem >= 0 && elem < 4096);
+      const int word = elem >> 6;
+      const std::uint64_t bit = std::uint64_t(1) << (elem & 63);
+      const std::uint64_t wordbit = std::uint64_t(1) << word;
+      if((top & wordbit) == 0)
+      {
+         top |= wordbit;
+         words[word] = bit;
+      }
+      else
+      {
+         assert((words[word] & bit) == 0);
+         words[word] |= bit;
+      }
+      if(word > maxword)
+         maxword = word;
+      ++*count;
+   }
+
+   int maximum() const
+   {
+      assert(top != 0);
+      return (maxword << 6) + highestBit(words[maxword]);
+   }
+
+   int pop(int* count)
+   {
+      const int elem = maximum();
+      const std::uint64_t remaining = words[maxword] & ~(std::uint64_t(1) << (elem & 63));
+      words[maxword] = remaining;
+      --*count;
+      if(remaining == 0)
+      {
+         top &= ~(std::uint64_t(1) << maxword);
+         maxword = (top != 0) ? highestBit(top) : 0;
+      }
+      return elem;
+   }
+};
+
 // Bounded integer queue, with a bit for each pending row permutation index.
 // Only the top summary is initialized. A zero summary bit makes the child
 // storage inactive: its first insertion overwrites it without reading it.
@@ -5954,118 +6026,11 @@ template <class R>
 int CLUFactor<R>::vSolveUright(R* vec, int* vidx,
                                R* rhs, int* ridx, int rn, R eps)
 {
-   // A bit queue pays off for hypersparse factors, where finding the next row
-   // is a substantial part of the solve. Retain the original heap loop for
-   // denser factors, and for dimensions in which conversion cannot occur.
-   if(thedim > 1280 && thedim <= 65536
-         && std::int64_t(nzCnt) * 512 < std::int64_t(thedim) * thedim)
-      return vSolveUrightImpl<false>(vec, vidx, rhs, ridx, rn, eps);
-
-   int i, j, k, r, c, n;
-   int* rorig, *corig;
-   int* rperm;
-   int* cidx, *clen, *cbeg;
-   R* cval;
-   R x, y;
-
-   int* idx;
-   R* val;
-
-   rorig = row.orig;
-   corig = col.orig;
-   rperm = row.perm;
-
-   cidx = u.col.idx;
-   cval = u.col.val.data();
-   clen = u.col.len;
-   cbeg = u.col.start;
-
-   n = 0;
-
-   while(rn > 0)
-   {
-      /*      Find nonzero with highest permuted row index and setup i and r
-       */
-      i = deQueueMax(ridx, &rn);
-      assert(i >= 0 && i < thedim);
-      r = rorig[i];
-      assert(r >= 0 && r < thedim);
-
-      x = diag[r] * rhs[r];
-      rhs[r] = 0;
-
-      if(isNotZero(x, eps))
-      {
-         c = corig[i];
-         assert(c >= 0 && c < thedim);
-         vidx[n++] = c;
-         vec[c] = x;
-         val = &cval[cbeg[c]];
-         idx = &cidx[cbeg[c]];
-         j = clen[c];
-
-         while(j-- > 0)
-         {
-            assert(*idx >= 0 && *idx < thedim);
-            k = *idx++;
-            assert(k >= 0 && k < thedim);
-            y = rhs[k];
-
-            if(isPlusZero(y))
-            {
-               y = -x * (*val++);
-
-               if(isNotZero(y, eps))
-               {
-                  rhs[k] = y;
-                  enQueueMax(ridx, &rn, rperm[k]);
-               }
-            }
-            else
-            {
-               y -= x * (*val++);
-               rhs[k] = (y != 0) ? y : -R(0);
-            }
-         }
-
-         if(rn > i * verySparseFactor4right)
-         {
-            /* continue with dense case */
-            for(i = *ridx; i >= 0; --i)
-            {
-               r = rorig[i];
-               assert(r >= 0 && r < thedim);
-               x = diag[r] * rhs[r];
-               rhs[r] = 0;
-
-               if(isNotZero(x, eps))
-               {
-                  c = corig[i];
-                  assert(c >= 0 && c < thedim);
-                  vidx[n++] = c;
-                  vec[c] = x;
-                  val = &cval[cbeg[c]];
-                  idx = &cidx[cbeg[c]];
-                  j = clen[c];
-
-                  while(j-- > 0)
-                  {
-                     assert(*idx >= 0 && *idx < thedim);
-                     rhs[*idx++] -= x * (*val++);
-                  }
-               }
-            }
-
-            break;
-         }
-      }
-   }
-
-   return n;
+   return vSolveUrightImpl<0>(vec, vidx, rhs, ridx, rn, eps);
 }
 
 template <class R>
-template <bool UseBitQueue>
+template <int QueueKind>
 int CLUFactor<R>::vSolveUrightImpl(R* SOPLEX_RESTRICT vec, int* SOPLEX_RESTRICT vidx,
                                R* SOPLEX_RESTRICT rhs, int* ridx, int rn, R eps)
 {
@@ -6083,18 +6048,28 @@ int CLUFactor<R>::vSolveUrightImpl(R* SOPLEX_RESTRICT vec, int* SOPLEX_RESTRICT 
    const int* SOPLEX_RESTRICT idx;
    const R* SOPLEX_RESTRICT val;
 
-   typename std::conditional<UseBitQueue, CLUFactorBitMaxQueue, CLUFactorHeapMaxQueue>::type queue(ridx, rn);
+   using QueueType = typename std::conditional<
+      QueueKind == 0, CLUFactorHeapMaxQueue,
+      typename std::conditional<QueueKind == 1, CLUFactorSmallBitMaxQueue, CLUFactorBitMaxQueue>::type
+   >::type;
+   QueueType queue(ridx, rn);
 
    n = 0;
 
    while(rn > 0)
    {
-      // Switch only once a substantial, still sparse queue has developed.
-      // The heap contents form the same pending set; no numeric work occurs
-      // during conversion, and both representations pop the same maximum.
-      if(!UseBitQueue && rn >= 128 && thedim <= 65536
-            && rn < *ridx * 0.1)
-         return n + vSolveUrightImpl<true>(vec, vidx + n, rhs, ridx, rn, eps);
+      if(QueueKind == 0)
+      {
+         const int maxidx = queue.maximum();
+
+         if(thedim <= 4096 && rn >= 24 && rn < maxidx * 0.2)
+            return n + vSolveUrightImpl<1>(vec, vidx + n, rhs, ridx, rn, eps);
+
+         if(thedim > 4096 && thedim <= 65536 && rn >= 96
+               && std::int64_t(nzCnt) * 512 < std::int64_t(thedim) * thedim
+               && rn < maxidx * 0.1)
+            return n + vSolveUrightImpl<2>(vec, vidx + n, rhs, ridx, rn, eps);
+      }
 
       /*      Find nonzero with highest permuted row index and setup i and r
        */
@@ -6182,113 +6157,11 @@ template <class R>
 void CLUFactor<R>::vSolveUrightNoNZ(R* vec,
                                     R* rhs, int* ridx, int rn, R eps)
 {
-   if(thedim > 1280 && thedim <= 65536
-         && std::int64_t(nzCnt) * 512 < std::int64_t(thedim) * thedim)
-   {
-      vSolveUrightNoNZImpl<false>(vec, rhs, ridx, rn, eps);
-      return;
-   }
-
-   int i, j, k, r, c;
-   const int* SOPLEX_RESTRICT rorig = row.orig;
-   const int* SOPLEX_RESTRICT corig = col.orig;
-   const int* SOPLEX_RESTRICT rperm = row.perm;
-   const int* SOPLEX_RESTRICT cidx = u.col.idx;
-   const R* SOPLEX_RESTRICT cval = u.col.val.data();
-   const int* SOPLEX_RESTRICT clen = u.col.len;
-   const int* SOPLEX_RESTRICT cbeg = u.col.start;
-   const R* SOPLEX_RESTRICT diag_ptr = diag.data();
-   R* SOPLEX_RESTRICT vec_ptr = vec;
-   R* SOPLEX_RESTRICT rhs_ptr = rhs;
-   R x, y;
-
-   const int* SOPLEX_RESTRICT idx;
-   const R* SOPLEX_RESTRICT val;
-
-   while(rn > 0)
-   {
-      if(rn > *ridx * verySparseFactor4right)
-      {
-         /* continue with dense case */
-         for(i = *ridx; i >= 0; --i)
-         {
-            assert(i >= 0 && i < thedim);
-            r = rorig[i];
-            assert(r >= 0 && r < thedim);
-            x = diag_ptr[r] * rhs_ptr[r];
-            rhs_ptr[r] = 0;
-
-            if(isNotZero(x, eps))
-            {
-               c = corig[i];
-               vec_ptr[c] = x;
-               const int beg = cbeg[c];
-               val = &cval[beg];
-               idx = &cidx[beg];
-               j = clen[c];
-
-               while(j-- > 0)
-               {
-                  assert(*idx >= 0 && *idx < thedim);
-                  rhs_ptr[*idx++] -= x * (*val++);
-               }
-            }
-         }
-
-         break;
-      }
-
-      /*      Find nonzero with highest permuted row index and setup i and r
-       */
-      i = deQueueMax(ridx, &rn);
-
-      assert(i >= 0 && i < thedim);
-
-      r = rorig[i];
-
-      assert(r >= 0 && r < thedim);
-
-      x = diag_ptr[r] * rhs_ptr[r];
-
-      rhs_ptr[r] = 0;
-
-      if(isNotZero(x, eps))
-      {
-         c = corig[i];
-         vec_ptr[c] = x;
-         const int beg = cbeg[c];
-         val = &cval[beg];
-         idx = &cidx[beg];
-         j = clen[c];
-
-         while(j-- > 0)
-         {
-            k = *idx++;
-            assert(k >= 0 && k < thedim);
-            y = rhs_ptr[k];
-
-            if(isPlusZero(y))
-            {
-               y = -x * (*val++);
-
-               if(isNotZero(y, eps))
-               {
-                  rhs_ptr[k] = y;
-                  enQueueMax(ridx, &rn, rperm[k]);
-               }
-            }
-            else
-            {
-               y -= x * (*val++);
-               rhs_ptr[k] = (y != 0) ? y : -R(0);
-            }
-         }
-      }
-   }
+   vSolveUrightNoNZImpl<0>(vec, rhs, ridx, rn, eps);
 }
 
 template <class R>
-template <bool UseBitQueue>
+template <int QueueKind>
 void CLUFactor<R>::vSolveUrightNoNZImpl(R* SOPLEX_RESTRICT vec,
                                         R* SOPLEX_RESTRICT rhs, int* ridx, int rn, R eps)
 {
@@ -6306,7 +6179,11 @@ void CLUFactor<R>::vSolveUrightNoNZImpl(R* SOPLEX_RESTRICT vec,
    const int* SOPLEX_RESTRICT idx;
    const R* SOPLEX_RESTRICT val;
 
-   typename std::conditional<UseBitQueue, CLUFactorBitMaxQueue, CLUFactorHeapMaxQueue>::type queue(ridx, rn);
+   using QueueType = typename std::conditional<
+      QueueKind == 0, CLUFactorHeapMaxQueue,
+      typename std::conditional<QueueKind == 1, CLUFactorSmallBitMaxQueue, CLUFactorBitMaxQueue>::type
+   >::type;
+   QueueType queue(ridx, rn);
 
    while(rn > 0)
    {
@@ -6342,11 +6219,21 @@ void CLUFactor<R>::vSolveUrightNoNZImpl(R* SOPLEX_RESTRICT vec,
          break;
       }
 
-      if(!UseBitQueue && rn >= 128 && thedim <= 65536
-            && rn < maxidx * 0.1)
+      if(QueueKind == 0)
       {
-         vSolveUrightNoNZImpl<true>(vec, rhs, ridx, rn, eps);
-         return;
+         if(thedim <= 4096 && rn >= 24 && rn < maxidx * 0.2)
+         {
+            vSolveUrightNoNZImpl<1>(vec, rhs, ridx, rn, eps);
+            return;
+         }
+
+         if(thedim > 4096 && thedim <= 65536 && rn >= 96
+               && std::int64_t(nzCnt) * 512 < std::int64_t(thedim) * thedim
+               && rn < maxidx * 0.1)
+         {
+            vSolveUrightNoNZImpl<2>(vec, rhs, ridx, rn, eps);
+            return;
+         }
       }
 
       /*      Find nonzero with highest permuted row index and setup i and r

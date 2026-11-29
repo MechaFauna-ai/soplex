@@ -24,6 +24,9 @@
 
 #include <assert.h>
 #include <iostream>
+#include <limits>
+#include <type_traits>
+#include <typeinfo>
 
 #include "soplex/spxdefines.h"
 #include "soplex/rational.h"
@@ -53,14 +56,83 @@ bool SPxSolverBase<R>::precisionReached(R& newpricertol) const
    R maxViolConst;
    R sumViolConst;
 
+   const R opttol = tolerances()->floatingPointOpttol();
+   const R feastol = tolerances()->floatingPointFeastol();
+
+   if((this->spxout == nullptr || this->spxout->getVerbosity() < SPxOut::VERB_INFO3)
+         && typeid(*this) == typeid(SPxSolverBase<R>))
+   {
+      qualRedCostViolation(maxViolRedCost, sumViolRedCost);
+
+      if(!(maxViolRedCost < opttol))
+      {
+         newpricertol = thepricer->pricingTolerance() / 10.0;
+         return false;
+      }
+
+      VectorBase<R> solu(this->nCols());
+      getPrimalSol(solu);
+
+      const R* SOPLEX_RESTRICT solu_ptr = solu.get_const_ptr();
+      const R* SOPLEX_RESTRICT low_ptr = this->lower().get_const_ptr();
+      const R* SOPLEX_RESTRICT upp_ptr = this->upper().get_const_ptr();
+      const int ncols = this->nCols();
+
+      for(int col = 0; col < ncols; ++col)
+      {
+         assert(low_ptr[col] <= upp_ptr[col] + 1e-9);
+         R viol = 0.0;
+
+         if(solu_ptr[col] < low_ptr[col])
+            viol = spxAbs(solu_ptr[col] - low_ptr[col]);
+         else if(solu_ptr[col] > upp_ptr[col])
+            viol = spxAbs(solu_ptr[col] - upp_ptr[col]);
+
+         if(!(viol < feastol))
+         {
+            newpricertol = thepricer->pricingTolerance() / 10.0;
+            return false;
+         }
+      }
+
+      const int nrows = this->nRows();
+
+      for(int row = 0; row < nrows; ++row)
+      {
+         const SVectorBase<R>& rowvec = this->rowVector(row);
+         const int rsize = rowvec.size();
+         const Nonzero<R>* SOPLEX_RESTRICT elts = rowvec.mem();
+         R val = 0.0;
+
+         for(int k = 0; k < rsize; ++k)
+            val += elts[k].val * solu_ptr[elts[k].idx];
+
+         assert(this->lhs(row) <= this->rhs(row) + 1e-9);
+         R viol = 0.0;
+
+         if(val < this->lhs(row))
+            viol = spxAbs(val - this->lhs(row));
+         else if(val > this->rhs(row))
+            viol = spxAbs(val - this->rhs(row));
+
+         if(!(viol < feastol))
+         {
+            newpricertol = thepricer->pricingTolerance() / 10.0;
+            return false;
+         }
+      }
+
+      return true;
+   }
+
    qualRedCostViolation(maxViolRedCost, sumViolRedCost);
    qualBoundViolation(maxViolBounds, sumViolBounds);
    qualConstraintViolation(maxViolConst, sumViolConst);
 
    // is the solution good enough ?
-   bool reached = maxViolRedCost < tolerances()->floatingPointOpttol()
-                  && maxViolBounds < tolerances()->floatingPointFeastol()
-                  && maxViolConst < tolerances()->floatingPointFeastol();
+   bool reached = maxViolRedCost < opttol
+                  && maxViolBounds < feastol
+                  && maxViolConst < feastol;
 
    if(!reached)
    {
@@ -199,6 +271,9 @@ typename SPxSolverBase<R>::Status SPxSolverBase<R>::solve(volatile bool* interru
    this->lastIterCount = 0;
    this->iterDegenCheck = 0;
 
+   const bool isExactBaseSolver = (typeid(*this) == typeid(SPxSolverBase<R>));
+   bool freshInit = false;
+
    if(!isInitialized())
    {
       /*
@@ -221,6 +296,8 @@ typename SPxSolverBase<R>::Status SPxSolverBase<R>::solve(volatile bool* interru
          m_status = UNKNOWN;
          return status();
       }
+
+      freshInit = true;
    }
 
    //setType(type());
@@ -269,12 +346,25 @@ typename SPxSolverBase<R>::Status SPxSolverBase<R>::solve(volatile bool* interru
    typename SPxSolverBase<R>::Type tightenedtype = type();
    bool tightened = false;
 
-   oldBasisStatusRows.reSize(this->nRows());
-   oldBasisStatusCols.reSize(this->nCols());
+   if(solvingForBoosted)
+   {
+      oldBasisStatusRows.reSize(this->nRows());
+      oldBasisStatusCols.reSize(this->nCols());
+   }
+
+   typename SPxBasisBase<R>::Desc regulardesc;
 
    while(!stop)
    {
-      const typename SPxBasisBase<R>::Desc regulardesc = this->desc();
+      bool regulardescSaved = false;
+      auto saveRegularDesc = [&]()
+      {
+         if(!regulardescSaved)
+         {
+            regulardesc = this->desc();
+            regulardescSaved = true;
+         }
+      };
 
       // we need to reset these pointers to avoid unnecessary/wrong solves in leave() or enter()
       solveVector2 = nullptr;
@@ -301,7 +391,8 @@ typename SPxSolverBase<R>::Status SPxSolverBase<R>::solve(volatile bool* interru
 
             stallRefIter = this->iteration() - 1;
             stallRefShift = shift();
-            stallRefValue = value();
+            stallRefValue = isExactBaseSolver ? R(0.0) : value();
+            bool stallRefValueInit = !isExactBaseSolver;
 
             /* in the entering algorithm, entertol() should be maintained by the ratio test and leavetol() should be
              * reached by the pricer
@@ -446,7 +537,18 @@ typename SPxSolverBase<R>::Status SPxSolverBase<R>::solve(volatile bool* interru
                      R newpricertol = minpricertol;
 
                      // ensure that solution is accurate
-                     factorizeAndRecompute();
+                     if(isExactBaseSolver && freshInit && this->iterCount == 0 && this->lastUpdate() == 0
+                           && shift() == R(0.0) && !recomputedVectors)
+                     {
+                        forceRecompNonbasicValue();
+                        freshInit = false;
+                     }
+                     else
+                     {
+                        saveRegularDesc();
+                        factorizeAndRecompute();
+                        freshInit = false;
+                     }
 
                      // is the solution good enough ?
                      // max three times reduced
@@ -473,6 +575,8 @@ typename SPxSolverBase<R>::Status SPxSolverBase<R>::solve(volatile bool* interru
                      SPX_MSG_INFO3((*this->spxout), (*this->spxout) << " --- solve(enter) triggers refactorization" <<
                                    std::endl;)
 
+                     saveRegularDesc();
+                     freshInit = false;
                      factorize();
 
                      // if the factorization was found out to be singular, we have to quit
@@ -519,6 +623,14 @@ typename SPxSolverBase<R>::Status SPxSolverBase<R>::solve(volatile bool* interru
                   break;
                }
 
+               if(!stallRefValueInit)
+               {
+                  stallRefValue = value();
+                  stallRefValueInit = true;
+               }
+
+               saveRegularDesc();
+               freshInit = false;
                enter(enterId);
                assert((testBounds(), 1));
                thepricer->entered4(this->lastEntered(), this->lastIndex());
@@ -677,8 +789,10 @@ typename SPxSolverBase<R>::Status SPxSolverBase<R>::solve(volatile bool* interru
                   loopCount++;
                }
 
+               saveRegularDesc();
                setType(LEAVE);
                init();
+               freshInit = true;
                thepricer->setType(type());
                theratiotester->setType(type());
             }
@@ -698,7 +812,8 @@ typename SPxSolverBase<R>::Status SPxSolverBase<R>::solve(volatile bool* interru
 
             stallRefIter = this->iteration() - 1;
             stallRefShift = shift();
-            stallRefValue = value();
+            stallRefValue = isExactBaseSolver ? R(0.0) : value();
+            bool stallRefValueInit = !isExactBaseSolver;
 
             /* in the leaving algorithm, leavetol() should be maintained by the ratio test and entertol() should be reached
              * by the pricer
@@ -794,7 +909,18 @@ typename SPxSolverBase<R>::Status SPxSolverBase<R>::solve(volatile bool* interru
                      R newpricertol = minpricertol;
 
                      // ensure that solution is accurate
-                     factorizeAndRecompute();
+                     if(isExactBaseSolver && freshInit && this->iterCount == 0 && this->lastUpdate() == 0
+                           && shift() == R(0.0) && !recomputedVectors)
+                     {
+                        forceRecompNonbasicValue();
+                        freshInit = false;
+                     }
+                     else
+                     {
+                        saveRegularDesc();
+                        factorizeAndRecompute();
+                        freshInit = false;
+                     }
 
                      // is the solution good enough ?
                      // max three times reduced
@@ -820,6 +946,8 @@ typename SPxSolverBase<R>::Status SPxSolverBase<R>::solve(volatile bool* interru
                      SPX_MSG_INFO3((*this->spxout), (*this->spxout) << " --- solve(leave) triggers refactorization" <<
                                    std::endl;)
 
+                     saveRegularDesc();
+                     freshInit = false;
                      factorize();
 
                      // Inna/Tobi: if the factorization was found out to be singular, we have to quit
@@ -866,6 +994,14 @@ typename SPxSolverBase<R>::Status SPxSolverBase<R>::solve(volatile bool* interru
                   break;
                }
 
+               if(!stallRefValueInit)
+               {
+                  stallRefValue = value();
+                  stallRefValueInit = true;
+               }
+
+               saveRegularDesc();
+               freshInit = false;
                leave(leaveNum);
                assert((testBounds(), 1));
                thepricer->left4(this->lastIndex(), this->lastLeft());
@@ -1052,8 +1188,10 @@ typename SPxSolverBase<R>::Status SPxSolverBase<R>::solve(volatile bool* interru
                   loopCount++;
                }
 
+               saveRegularDesc();
                setType(ENTER);
                init();
+               freshInit = true;
                thepricer->setType(type());
                theratiotester->setType(type());
             }
@@ -1089,7 +1227,13 @@ typename SPxSolverBase<R>::Status SPxSolverBase<R>::solve(volatile bool* interru
 
             // load original basis
             int niters = iterations();
-            loadBasis(regulardesc);
+            if(regulardescSaved)
+               loadBasis(regulardesc);
+            else
+            {
+               const typename SPxBasisBase<R>::Desc tmpdesc = this->desc();
+               loadBasis(tmpdesc);
+            }
 
             // remember iteration count
             this->iterCount = niters;
@@ -1098,6 +1242,7 @@ typename SPxSolverBase<R>::Status SPxSolverBase<R>::solve(volatile bool* interru
             try
             {
                init();
+               freshInit = true;
                theratiotester->setType(type());
             }
             catch(const SPxException& Ex)
@@ -1842,27 +1987,63 @@ bool SPxSolverBase<R>::terminate()
       // It might be even possible to use this termination value in case of
       // bound violations (shifting) but in this case it is quite difficult
       // to determine if we already reached the limit.
-      if(shift() < epsilon() && noViols(tolerances()->floatingPointOpttol() - shift()))
+      if(shift() < epsilon())
       {
-         // SPxSense::MINIMIZE == -1, so we have sign = 1 on minimizing
-         if(int(this->spxSense()) * value() <= int(this->spxSense()) * objLimit)
+         bool mayReachObjLimit = true;
+
+         if(std::is_floating_point<R>::value && sizeof(R) >= sizeof(double) && isInitialized()
+               && typeid(*this) == typeid(SPxSolverBase<R>))
          {
-            // ensure that solution is accurate
-            factorizeAndRecompute();
+            const VectorBase<R>& a = (rep() == COLUMN) ? static_cast<const VectorBase<R>&>(fVec())
+                                                       : static_cast<const VectorBase<R>&>(coPvec());
+            const VectorBase<R>& b = (rep() == COLUMN) ? coPrhs() : fRhs();
+            const R* SOPLEX_RESTRICT ap = a.get_const_ptr();
+            const R* SOPLEX_RESTRICT bp = b.get_const_ptr();
+            const int n = a.dim();
+            R dot = R(0.0);
+            R absdot = R(0.0);
 
-            // check no violations and objective limit again
-            if(shift() < epsilon() && noViols(tolerances()->floatingPointOpttol() - shift())
-                  && int(this->spxSense()) * value() <= int(this->spxSense()) * objLimit)
+            for(int i = 0; i < n; ++i)
             {
-               SPX_MSG_INFO2((*this->spxout), (*this->spxout) << " --- objective value limit (" << objLimit
-                             << ") reached" << std::endl;)
-               SPxOut::debug(this, " --- objective value limit reached\n (value:{} limit:{})\n", value(),
-                             objLimit);
-               SPxOut::debug(this, " (spxSense:{} rep:{} type:{})\n", int(this->spxSense()), int(rep()),
-                             int(type()));
+               const R prod = ap[i] * bp[i];
+               dot += prod;
+               absdot += (prod >= R(0.0)) ? prod : -prod;
+            }
 
-               m_status = ABORT_VALUE;
-               return true;
+            assert(rep() == COLUMN || type() == ENTER);
+            const R nbv = (rep() == ROW && type() == LEAVE) ? R(0.0) : nonbasicValue();
+            const R offset = this->objOffset();
+            const int senseSign = int(this->spxSense());
+            const R fastVal = senseSign * (nbv + dot) + offset;
+            const R gamma = R(1e-7) + R(n + 16) * std::numeric_limits<R>::epsilon() * R(16.0);
+            const R err = gamma * (R(1.0) + absdot + spxAbs(nbv) + spxAbs(offset));
+
+            if(gamma < R(0.01) && senseSign * fastVal > senseSign * objLimit + err)
+               mayReachObjLimit = false;
+         }
+
+         if(mayReachObjLimit && noViols(tolerances()->floatingPointOpttol() - shift()))
+         {
+            // SPxSense::MINIMIZE == -1, so we have sign = 1 on minimizing
+            if(int(this->spxSense()) * value() <= int(this->spxSense()) * objLimit)
+            {
+               // ensure that solution is accurate
+               factorizeAndRecompute();
+
+               // check no violations and objective limit again
+               if(shift() < epsilon() && noViols(tolerances()->floatingPointOpttol() - shift())
+                     && int(this->spxSense()) * value() <= int(this->spxSense()) * objLimit)
+               {
+                  SPX_MSG_INFO2((*this->spxout), (*this->spxout) << " --- objective value limit (" << objLimit
+                                << ") reached" << std::endl;)
+                  SPxOut::debug(this, " --- objective value limit reached\n (value:{} limit:{})\n", value(),
+                                objLimit);
+                  SPxOut::debug(this, " (spxSense:{} rep:{} type:{})\n", int(this->spxSense()), int(rep()),
+                                int(type()));
+
+                  m_status = ABORT_VALUE;
+                  return true;
+               }
             }
          }
       }

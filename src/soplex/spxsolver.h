@@ -2121,8 +2121,37 @@ public:
 protected:
 
    /**@todo put the following basis methods near the variable status methods!*/
+   /// throws internal exception for an invalid basis status
+   [[noreturn]] void throwUnknownBasisStatus(int stat) const;
+
    /// converts basis status to VarStatus
-   VarStatus basisStatusToVarStatus(typename SPxBasisBase<R>::Desc::Status stat) const;
+   SOPLEX_ALWAYS_INLINE VarStatus basisStatusToVarStatus(typename SPxBasisBase<R>::Desc::Status stat) const
+   {
+      switch(stat)
+      {
+      case SPxBasisBase<R>::Desc::P_ON_LOWER:
+         return ON_LOWER;
+
+      case SPxBasisBase<R>::Desc::P_ON_UPPER:
+         return ON_UPPER;
+
+      case SPxBasisBase<R>::Desc::P_FIXED:
+         return FIXED;
+
+      case SPxBasisBase<R>::Desc::P_FREE:
+         return ZERO;
+
+      case SPxBasisBase<R>::Desc::D_ON_UPPER:
+      case SPxBasisBase<R>::Desc::D_ON_LOWER:
+      case SPxBasisBase<R>::Desc::D_ON_BOTH:
+      case SPxBasisBase<R>::Desc::D_UNDEFINED:
+      case SPxBasisBase<R>::Desc::D_FREE:
+         return BASIC;
+
+      default:
+         throwUnknownBasisStatus(static_cast<int>(stat));
+      }
+   }
 
    /// converts VarStatus to basis status for rows
    typename SPxBasisBase<R>::Desc::Status varStatusToBasisStatusRow(int row, VarStatus stat)

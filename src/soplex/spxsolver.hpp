@@ -1800,44 +1800,11 @@ void SPxSolverBase<R>::setType(Type tp)
    }
 
    template <class R>
-   typename SPxSolverBase<R>::VarStatus
-   SPxSolverBase<R>::basisStatusToVarStatus(typename SPxBasisBase<R>::Desc::Status stat) const
+   [[noreturn]] void SPxSolverBase<R>::throwUnknownBasisStatus(int stat) const
    {
-      VarStatus vstat;
-
-      switch(stat)
-      {
-      case SPxBasisBase<R>::Desc::P_ON_LOWER:
-         vstat = ON_LOWER;
-         break;
-
-      case SPxBasisBase<R>::Desc::P_ON_UPPER:
-         vstat = ON_UPPER;
-         break;
-
-      case SPxBasisBase<R>::Desc::P_FIXED:
-         vstat = FIXED;
-         break;
-
-      case SPxBasisBase<R>::Desc::P_FREE:
-         vstat = ZERO;
-         break;
-
-      case SPxBasisBase<R>::Desc::D_ON_UPPER:
-      case SPxBasisBase<R>::Desc::D_ON_LOWER:
-      case SPxBasisBase<R>::Desc::D_ON_BOTH:
-      case SPxBasisBase<R>::Desc::D_UNDEFINED:
-      case SPxBasisBase<R>::Desc::D_FREE:
-         vstat = BASIC;
-         break;
-
-      default:
-         SPX_MSG_ERROR(std::cerr << "ESOLVE26 ERROR: unknown basis status (" << static_cast<int>(stat) << ")"
-                       << std::endl;)
-         throw SPxInternalCodeException("XSOLVE22 This should never happen.");
-      }
-
-      return vstat;
+      SPX_MSG_ERROR(std::cerr << "ESOLVE26 ERROR: unknown basis status (" << stat << ")"
+                    << std::endl;)
+      throw SPxInternalCodeException("XSOLVE22 This should never happen.");
    }
 
    template <class R>
